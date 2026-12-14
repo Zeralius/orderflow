@@ -62,6 +62,8 @@ run() {
   status=$(field status <<< "$result")
   total=$(field total <<< "$result")
   reason=$(field failureReason <<< "$result")
+  [[ $total == null ]] && total=
+  [[ $reason == null ]] && reason=
   printf '  %-32s %-6s %-10s total %-8s %s\n' "$title" "$user" "$status" "${total:-n/a}" \
     "${reason:+($reason)}"
   if [[ $status != "$expect" ]]; then

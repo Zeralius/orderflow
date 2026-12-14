@@ -1,0 +1,43 @@
+# The public face of the demo: HTTPS on one hostname, certificates from Let's Encrypt.
+# DEMO_HOST and ACME_EMAIL come from deploy/demo/.env. With DEMO_HOST=localhost, Caddy uses its
+# own local certificate authority instead (curl -k), which is how the setup is tested on a laptop.
+{
+	email {$ACME_EMAIL}
+}
+
+{$DEMO_HOST} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# The front page is the API documentation
+	redir / /swagger-ui.html
+
+	# Keycloak: logins and tokens. Its admin console and admin API stay private (SSH tunnel).
+	handle /auth/admin* {
+		respond 404
+	}
+	handle /auth/* {
+		reverse_proxy keycloak:8080
+	}
+
+	# The dashboard (anonymous visitors are read-only viewers)
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	# The emails the demo sent to alice, bob and carol
+	handle /mail* {
+		reverse_proxy mailpit:8025
+	}
+
+	# Everything else: the API gateway (it checks tokens and limits the request rate)
+	handle {
+		reverse_proxy gateway:8080
+	}
+}
