@@ -1,0 +1,28 @@
+name: Get Maven
+description: Downloads Maven through the wrapper, from a mirror if Maven Central refuses this runner
+
+# Maven Central sometimes refuses a GitHub runner for minutes, so trying again is not enough. Then
+# Google's mirror of Maven Central takes over, for Maven itself and for the dependencies of the steps
+# after this one. The wrapper checks Maven's SHA-256 either way (.mvn/wrapper/maven-wrapper.properties).
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MIRROR: https://maven-central.storage-download.googleapis.com/maven2
+      run: |
+        chmod +x mvnw
+        for pause in 10 30 0; do
+          if ./mvnw -v; then exit 0; fi
+          echo "::warning::Maven Central refused the download, trying the mirror"
+          if MVNW_REPOURL="$MIRROR" ./mvnw -v; then
+            settings="$RUNNER_TEMP/maven-mirror.xml"
+            echo "<settings><mirrors><mirror><id>central-mirror</id><mirrorOf>central</mirrorOf><url>$MIRROR</url></mirror></mirrors></settings>" > "$settings"
+            echo "MVNW_REPOURL=$MIRROR" >> "$GITHUB_ENV"
+            echo "MAVEN_ARGS=-s $settings" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          sleep "$pause"
+        done
+        echo "::error::Maven could not be downloaded from Maven Central or the mirror"
+        exit 1

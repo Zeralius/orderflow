@@ -9,6 +9,7 @@ on:
     paths:
       - "**/Dockerfile"
       - ".github/workflows/images.yml"
+      - ".github/actions/**"
       - "deploy/demo/**"
 
 permissions:
@@ -31,11 +32,11 @@ jobs:
           java-version: "25"
           cache: maven
 
+      - uses: ./.github/actions/get-maven
+
       # The Dockerfiles copy the jar that Maven built; the jar is the same on every platform
       - name: Build the jar
-        run: |
-          chmod +x mvnw
-          ./mvnw -B -q package -DskipTests -pl ${{ matrix.app }} -am
+        run: ./mvnw -B -q package -DskipTests -pl ${{ matrix.app }} -am
 
       - name: Image name
         id: name
