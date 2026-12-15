@@ -1,0 +1,20 @@
+name: Get Maven
+description: Downloads Maven through the wrapper and tries again when Maven Central refuses
+
+# ./mvnw downloads Maven once and gives up on the first error, which failed whole runs when Maven
+# Central turned a runner away for a moment. After this step ./mvnw finds Maven already in ~/.m2.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        chmod +x mvnw
+        for pause in 5 15 30 60 0; do
+          if ./mvnw -v; then exit 0; fi
+          if [ "$pause" -gt 0 ]; then
+            echo "::warning::Maven download failed, trying again in ${pause} s"
+            sleep "$pause"
+          fi
+        done
+        echo "::error::Maven could not be downloaded after 5 tries"
+        exit 1
