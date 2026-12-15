@@ -2,11 +2,50 @@
 
 [![CI](https://github.com/Zeralius/orderflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Zeralius/orderflow/actions/workflows/ci.yml)
 
-An event-driven online-shop backend: Spring Boot microservices that talk over Apache Kafka. One order runs as a **saga** across the services, and every failure path (out of stock, payment declined) is handled and undone where needed.
+An event-driven online-shop backend: Spring Boot microservices that talk over Apache Kafka. One order runs as a **saga** across three services with three databases. Every failure path (out of stock, payment declined, a service or Kafka dying mid-order) ends in a clean state, and no customer is charged twice.
 
 ![OrderFlow in 30 seconds: Swagger UI, an order through the gateway, the confirmation email, the Grafana dashboard, one trace across five services, and the chaos demo](docs/demo.gif)
 
-> Status: **feature-complete core**. The saga runs across the services with compensation, over reliable messaging (transactional outbox, inbox, dead-letter topics). Customers get an email when their order is confirmed or cancelled. Everything sits behind a rate-limited API gateway with one Swagger UI for all APIs, and users log in through Keycloak. ArchUnit rules enforce the architecture in every build. Every service reports metrics to Prometheus (with a Grafana dashboard), and one order is one trace across all services, even through Kafka and the outbox. An end-to-end test runs the real Docker images with real logins, real email and real traces. The whole system also runs on Kubernetes from one Helm chart, and CI installs it on a kind cluster and places an order through it on every push. A [chaos demo](#chaos-demo) kills services and Kafka in the middle of orders: every order still finishes, none twice. Next: a cloud deployment (see [Roadmap](#roadmap)).
+## For reviewers: the short version
+
+| | |
+|---|---|
+| **What it shows** | Orchestrated saga with compensation · transactional outbox · idempotent consumers (inbox) · retries and dead-letter topics · Keycloak (OAuth2/JWT) checked at the gateway and in every service · metrics and one trace per order across Kafka · Kubernetes with one Helm chart |
+| **Stack** | Java 25 · Spring Boot 4.2 · Kafka 4.4 · PostgreSQL 18 · Keycloak 26 · Spring Cloud Gateway · Testcontainers · Docker Compose · Helm/kind · GitHub Actions |
+| **Tests** | 121 in `./mvnw verify`: unit, Testcontainers with real PostgreSQL and Kafka, 7 ArchUnit rules per service, and end-to-end tests against the real Docker images with real Keycloak logins. CI also installs the Helm chart on a kind cluster and places an order through it |
+| **Proof it holds** | A [chaos demo](#chaos-demo) kills payment-service, Kafka and order-service with `SIGKILL` mid-order: every order still finishes, 79 payments for 79 orders |
+| **Why it is built this way** | Six [architecture decision records](docs/adr/README.md), and a blog post draft: [Saga + outbox with Spring Boot 4](docs/blog/saga-and-outbox-with-spring-boot-4.md) |
+| **Where to start reading** | [`OrderSaga`](order-service/src/main/java/io/github/zeralius/orderflow/order/saga/OrderSaga.java) (the whole flow in one file), then [`Outbox`](messaging/src/main/java/io/github/zeralius/orderflow/messaging/Outbox.java) and [`OutboxRelay`](messaging/src/main/java/io/github/zeralius/orderflow/messaging/OutboxRelay.java) |
+
+**Run it** (JDK 25 and Docker):
+
+```bash
+./mvnw -q package -DskipTests && docker compose --profile apps up -d --build --wait
+deploy/demo/demo.sh
+```
+
+The second command logs in three demo users and places one order each, one per outcome:
+
+```text
+OrderFlow at http://localhost:8080
+  1. confirmed (2 books)           alice  CONFIRMED  total 79.80
+  2. out of stock (2 posters)      bob    CANCELLED  total n/a      (Not enough stock for LIMITED-POSTER: wanted 2, available 1)
+  3. payment declined (5 headsets) carol  CANCELLED  total 1245.00  (Amount 1245.00 exceeds the limit of 1000.00)
+All three outcomes as expected.
+```
+
+In the third case the stock was reserved, the payment was declined, and the saga gave the stock back before cancelling. Then open Swagger UI at http://localhost:8080/swagger-ui.html, the emails at http://localhost:8025, the dashboard at http://localhost:3000 and the traces at http://localhost:16686. More in [Run it locally](#run-it-locally).
+
+### Architecture decisions
+
+| ADR | Decision |
+|---|---|
+| [0001](docs/adr/0001-orchestrated-saga.md) | One order runs as an **orchestrated saga**, not a choreography |
+| [0002](docs/adr/0002-transactional-outbox-polling-relay.md) | Messages leave through a **transactional outbox**, sent by a **polling relay** (not Debezium) |
+| [0003](docs/adr/0003-idempotent-consumers-inbox.md) | **Idempotent consumers**: an inbox table, plus idempotent business logic |
+| [0004](docs/adr/0004-retries-and-dead-letter-topics.md) | **Blocking retries, then dead-letter topics** (not retry topics, which break ordering) |
+| [0005](docs/adr/0005-keycloak-and-token-checks.md) | **Keycloak**; the token is checked at the gateway *and* in every service |
+| [0006](docs/adr/0006-java-25-spring-boot-4.md) | **Java 25 and Spring Boot 4.2** |
 
 ## Architecture
 
@@ -218,6 +257,8 @@ Everything in the table above is then at the same address, so the commands below
 
 ### Try the three outcomes
 
+`deploy/demo/demo.sh` does all of this in one go. By hand:
+
 First log in. The demo client allows the password grant, so a token is one `curl` away:
 
 ```bash
@@ -371,37 +412,17 @@ Testcontainers starts real PostgreSQL 18 and Kafka 4.4 containers. Coverage per 
 
 ## Design decisions
 
-**Orchestration, not choreography.** One place (`OrderSaga`) knows the whole flow and the order's state, so the business process can be read in one file and changed in one place. The cost is coupling: order-service knows about inventory and payment. For a flow with compensation, that trade is worth it.
+The big decisions have their own [architecture decision records](docs/adr/README.md): the orchestrated saga, the outbox, idempotent consumers, retries and dead letters, Keycloak, and Java 25 with Spring Boot 4. The smaller ones:
 
 **Inventory owns the prices.** The client only sends SKUs and quantities. Inventory prices the order while reserving it and reports the total, so a client can't decide what it pays.
 
-**Every step is safe to receive twice, at two levels.** Kafka and the outbox deliver at least once, so duplicates are normal:
-
-- The inbox skips a message id it has already processed.
-- The domain logic is idempotent on its own as well:
-  - The saga only accepts a reply in the status that expects it (a second `StockReserved` doesn't charge again).
-  - Inventory and payment store their decision per order, so a repeated command gets the same answer.
-  - A unique order id in the payments table stops two parallel deliveries from both charging.
-
-  This second level covers what the inbox can't see, such as the same command sent twice by mistake under different ids.
-
 **All-or-nothing stock, without deadlocks.** Inventory checks every line before changing anything, and locks product rows in SKU order, so two orders can't deadlock each other.
-
-**Polling outbox, not change data capture.** A relay that polls the outbox table every 200 ms is simple, needs nothing beyond PostgreSQL, and is easy to test. Debezium (reading the database's write-ahead log) would cut the delay and the polling load, at the cost of another moving part to run. For this scale, polling is the better trade.
 
 **One shared library, not copy-paste.** The outbox, inbox and error handling live once in `messaging`, wired in by Spring Boot auto-configuration. Each service still owns its tables (its own Flyway migration), so no service depends on another's database.
 
 **202 Accepted.** Placing an order starts a process; it doesn't finish one. The API answers `202` with a `Location` to poll, instead of pretending the order is done.
 
-**Defence in depth: the gateway and the services both check the token.** The gateway turns away anything without a valid token before it costs a service anything. Each service still checks again and applies its own rules (roles, ownership), so a request that gets around the gateway, say from inside the network, gets nothing. Coarse checks happen at the edge; the decisions stay with the service that owns the data.
-
-**Identity from the token, not the request.** `POST /orders` has no customer field: the customer is the logged-in user. Someone else's order answers 404 instead of 403, so a stranger can't even tell that an order id exists.
-
-**The audience is checked too.** Tokens must be issued for `orderflow-api` (a Keycloak audience mapper adds it). A token from the same Keycloak that was meant for another application doesn't work here.
-
 **The event carries what its consumers need.** The customer's email address travels in `OrderConfirmed` and `OrderCancelled`, taken from the login token when the order was placed. The alternative, notification-service looking addresses up in Keycloak, would couple it to the identity provider and fail whenever Keycloak is down. The cost is a little personal data in the event stream.
-
-**Email is at least once.** Sending mail can't be part of a database transaction. If the mail went out but the commit then failed, the retry sends it again. For order emails, a rare duplicate is better than a lost one.
 
 **Rate limits live in the gateway, in memory.** Bucket4j token buckets per user, in a Caffeine cache. That is right for one gateway instance; several instances would each count separately, and the buckets would move to Redis (Bucket4j has a Redis backend with the same interface).
 
@@ -419,6 +440,14 @@ Testcontainers starts real PostgreSQL 18 and Kafka 4.4 containers. Coverage per 
 
 **Error pages pass security, and a down service is a 503.** Spring Security also guards the error page. With a "deny everything else" rule, a service that was down reached the client as a misleading 403. The shared security defaults now let error dispatches through, and the gateway answers an unreachable service with an explicit 503 Problem Detail.
 
+## Public demo on one server
+
+[`deploy/demo`](deploy/demo) runs the whole system on one small server (4 vCPU, 8 GB RAM) with HTTPS: Caddy in front with a Let's Encrypt certificate, every other port closed, passwords from an `.env` file, memory limits on every container, and images that CI publishes to GitHub's container registry. One script starts it, sets up Keycloak and places the three demo orders as a smoke test; another resets the stock every night. The steps, the cost (about €8-11 a month, or free on Oracle's Always Free tier) and what is public and what isn't are in [docs/deploy-demo.md](docs/deploy-demo.md).
+
+## How this was built
+
+OrderFlow was built with an AI coding agent (Claude Code) as a pair programmer. I set the goals, the order of the milestones and the design calls that the ADRs record. The agent wrote most of the code, tests and documentation to that brief, and the commit history shows the steps. The ADRs and the blog post explain the parts that matter most.
+
 ## Roadmap
 
 - [x] Setup: Maven multi-module, wrapper, Compose, CI, formatting, coverage
@@ -429,7 +458,9 @@ Testcontainers starts real PostgreSQL 18 and Kafka 4.4 containers. Coverage per 
 - [x] Observability: business metrics with Micrometer + Prometheus, a provisioned Grafana dashboard, OpenTelemetry tracing into Jaeger, traces carried across the outbox
 - [x] Chaos demo (`deploy/chaos-demo.sh`) and a demo GIF
 - [x] Kubernetes: one Helm chart for the whole system, kind locally and in CI, probes, graceful rollouts, NetworkPolicies, non-root read-only pods, `helm test`
-- [ ] Cloud deployment, Spring AI order-support assistant
+- [x] Architecture decision records, a blog post draft, a public demo setup for one server
+- [ ] The public demo running on a server
+- [ ] Spring AI order-support assistant
 
 ## License
 

@@ -1,0 +1,242 @@
+# A public demo of OrderFlow on one small server (4 vCPU, 8 GB RAM is comfortable).
+# Layered on top of the normal compose.yaml; deploy/demo/setup.sh runs it:
+#
+#   docker compose -f compose.yaml -f deploy/demo/compose.demo.yaml --env-file deploy/demo/.env --profile apps up -d
+#
+# What changes against local development:
+#   - Caddy in front, with HTTPS from Let's Encrypt, on one hostname (DEMO_HOST):
+#       /            → the gateway (API, Swagger UI)    /auth → Keycloak (login only)
+#       /grafana     → the dashboard, read-only         /mail → Mailpit, the emails the demo sent
+#   - Every other port listens on 127.0.0.1 only: reach Jaeger, Prometheus, Kafka UI and the
+#     Keycloak admin console through an SSH tunnel.
+#   - Passwords come from deploy/demo/.env, not from the repository.
+#   - Keycloak runs in production mode, on PostgreSQL, behind the proxy.
+#   - Memory limits on every container, and the JVMs sized to fit them.
+#   - Ready-made images from GitHub's container registry instead of local builds.
+#   - Everything restarts by itself after a crash or a reboot.
+
+x-app-memory: &app-memory
+  deploy:
+    resources:
+      limits:
+        memory: 512m
+  restart: unless-stopped
+
+# Small heaps for small containers. -Xmx wins over the image's MaxRAMPercentage.
+# SerialGC and a short JIT pipeline: less memory and CPU at the cost of peak speed, right for a demo.
+x-app-java: &app-java
+  JAVA_TOOL_OPTIONS: >-
+    -Xmx224m -Xss512k -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=64m
+    -XX:+UseSerialGC -XX:TieredStopAtLevel=1
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/demo/.env}
+  OIDC_ISSUER: https://${DEMO_HOST}/auth/realms/orderflow
+  OIDC_JWKS: http://keycloak:8080/auth/realms/orderflow/protocol/openid-connect/certs
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    profiles: [apps]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      DEMO_HOST: ${DEMO_HOST:?set DEMO_HOST in deploy/demo/.env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./deploy/demo/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - gateway
+      - keycloak
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    restart: unless-stopped
+
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/demo/.env}
+    ports: !override
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - ./deploy/demo/postgres/02-keycloak.sql:/docker-entrypoint-initdb.d/02-keycloak.sql:ro
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    restart: unless-stopped
+
+  kafka:
+    ports: !override
+      - "127.0.0.1:9092:9092"
+    environment:
+      KAFKA_HEAP_OPTS: -Xmx384m -Xms384m
+      KAFKA_LOG_RETENTION_HOURS: 72
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    restart: unless-stopped
+
+  keycloak:
+    # Production mode: plain HTTP inside the network, HTTPS at Caddy, everything under /auth
+    command:
+      - start
+      - --import-realm
+      - --http-enabled=true
+      - --proxy-headers=xforwarded
+      - --http-relative-path=/auth
+    environment:
+      KC_HOSTNAME: https://${DEMO_HOST}/auth
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set KEYCLOAK_ADMIN_PASSWORD in deploy/demo/.env}
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: orderflow
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      JAVA_OPTS_KC_HEAP: -XX:MaxRAMPercentage=65 -XX:InitialRAMPercentage=25
+    ports: !override
+      - "127.0.0.1:8180:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /auth/health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    restart: unless-stopped
+
+  mailpit:
+    ports: !override
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    environment:
+      MP_WEBROOT: mail
+      MP_MAX_MESSAGES: 500
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    restart: unless-stopped
+
+  prometheus:
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=3d
+    ports: !override
+      - "127.0.0.1:9090:9090"
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    restart: unless-stopped
+
+  grafana:
+    environment:
+      GF_SERVER_ROOT_URL: https://${DEMO_HOST}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in deploy/demo/.env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    ports: !override
+      - "127.0.0.1:3000:3000"
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    restart: unless-stopped
+
+  jaeger:
+    ports: !override
+      - "127.0.0.1:16686:16686"
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    restart: unless-stopped
+
+  kafka-ui:
+    ports: !override
+      - "127.0.0.1:8090:8080"
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    restart: unless-stopped
+
+  order-service:
+    image: ${ORDERFLOW_REGISTRY:-ghcr.io/zeralius}/orderflow-order-service:${ORDERFLOW_TAG:-latest}
+    ports: !override
+      - "127.0.0.1:8081:8081"
+    environment: *app-java
+    healthcheck: &app-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 12
+    <<: *app-memory
+
+  inventory-service:
+    image: ${ORDERFLOW_REGISTRY:-ghcr.io/zeralius}/orderflow-inventory-service:${ORDERFLOW_TAG:-latest}
+    ports: !override
+      - "127.0.0.1:8082:8082"
+    environment: *app-java
+    healthcheck:
+      <<: *app-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8082/actuator/health | grep -q UP"]
+    <<: *app-memory
+
+  payment-service:
+    image: ${ORDERFLOW_REGISTRY:-ghcr.io/zeralius}/orderflow-payment-service:${ORDERFLOW_TAG:-latest}
+    ports: !override
+      - "127.0.0.1:8083:8083"
+    environment: *app-java
+    healthcheck:
+      <<: *app-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/actuator/health | grep -q UP"]
+    <<: *app-memory
+
+  notification-service:
+    image: ${ORDERFLOW_REGISTRY:-ghcr.io/zeralius}/orderflow-notification-service:${ORDERFLOW_TAG:-latest}
+    ports: !override
+      - "127.0.0.1:8084:8084"
+    environment: *app-java
+    healthcheck:
+      <<: *app-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8084/actuator/health | grep -q UP"]
+    <<: *app-memory
+
+  gateway:
+    image: ${ORDERFLOW_REGISTRY:-ghcr.io/zeralius}/orderflow-gateway:${ORDERFLOW_TAG:-latest}
+    ports: !override
+      - "127.0.0.1:8080:8080"
+    environment:
+      <<: *app-java
+      # Behind Caddy: take the caller's address and https from X-Forwarded-*, so the rate limit
+      # counts per visitor (not per proxy) and links point at the public address
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+    healthcheck:
+      <<: *app-health
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+    <<: *app-memory
+
+volumes:
+  caddy_data:
+  caddy_config:
