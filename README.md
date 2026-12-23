@@ -12,7 +12,7 @@ An event-driven online-shop backend: Spring Boot microservices that talk over Ap
 |---|---|
 | **What it shows** | Orchestrated saga with compensation · transactional outbox · idempotent consumers (inbox) · retries and dead-letter topics · Keycloak (OAuth2/JWT) checked at the gateway and in every service · metrics and one trace per order across Kafka · Kubernetes with one Helm chart |
 | **Stack** | Java 25 · Spring Boot 4.2 · Kafka 4.4 · PostgreSQL 18 · Keycloak 26 · Spring Cloud Gateway · Testcontainers · Docker Compose · Helm/kind · GitHub Actions |
-| **Tests** | 121 in `./mvnw verify`: unit, Testcontainers with real PostgreSQL and Kafka, 7 ArchUnit rules per service, and end-to-end tests against the real Docker images with real Keycloak logins. CI also installs the Helm chart on a kind cluster and places an order through it |
+| **Tests** | 127 in `./mvnw verify`: unit, Testcontainers with real PostgreSQL and Kafka, 7 ArchUnit rules per service, and end-to-end tests against the real Docker images with real Keycloak logins. CI also installs the Helm chart on a kind cluster and places an order through it |
 | **Proof it holds** | A [chaos demo](#chaos-demo) kills payment-service, Kafka and order-service with `SIGKILL` mid-order: every order still finishes, 79 payments for 79 orders |
 | **Why it is built this way** | Six [architecture decision records](docs/adr/README.md), and a blog post draft: [Saga + outbox with Spring Boot 4](docs/blog/saga-and-outbox-with-spring-boot-4.md) |
 | **Where to start reading** | [`OrderSaga`](order-service/src/main/java/io/github/zeralius/orderflow/order/saga/OrderSaga.java) (the whole flow in one file), then [`Outbox`](messaging/src/main/java/io/github/zeralius/orderflow/messaging/Outbox.java) and [`OutboxRelay`](messaging/src/main/java/io/github/zeralius/orderflow/messaging/OutboxRelay.java) |
@@ -46,6 +46,7 @@ In the third case the stock was reserved, the payment was declined, and the saga
 | [0004](docs/adr/0004-retries-and-dead-letter-topics.md) | **Blocking retries, then dead-letter topics** (not retry topics, which break ordering) |
 | [0005](docs/adr/0005-keycloak-and-token-checks.md) | **Keycloak**; the token is checked at the gateway *and* in every service |
 | [0006](docs/adr/0006-java-25-spring-boot-4.md) | **Java 25 and Spring Boot 4.2** |
+| [0007](docs/adr/0007-idempotency-key.md) | An **`Idempotency-Key`** makes placing an order safe to repeat |
 
 ## Architecture
 
@@ -120,7 +121,7 @@ Every token is checked **twice**: by the gateway, and again by the service it re
 | Endpoint (through the gateway) | Who |
 |---|---|
 | `GET /api/products/**` | anyone, no token |
-| `POST /api/orders`, `GET /api/orders` | customer, admin. The customer is taken from the token, never from the request body |
+| `POST /api/orders`, `GET /api/orders` | customer, admin. The customer is taken from the token, never from the request body. With an `Idempotency-Key` header a repeated `POST` returns the first order and starts nothing |
 | `GET /api/orders/{id}` | the order's own customer, or an admin. Anyone else gets 404, so order ids can't be probed |
 | `GET /api/payments/{orderId}`, `/api/admin/**` | admin |
 | no or invalid token | 401, stopped at the gateway |
@@ -284,6 +285,10 @@ curl -X POST localhost:8080/api/orders -H "Authorization: Bearer $(token bob)" \
 curl -X POST localhost:8080/api/orders -H "Authorization: Bearer $(token carol)" \
   -H 'Content-Type: application/json' -d '{"lines":[{"sku":"HEADSET-PRO","quantity":5}]}'
 
+# 4. No answer? Ask again with the same key: one order, however often you send it
+curl -X POST localhost:8080/api/orders -H "Authorization: Bearer $(token alice)" -H 'Idempotency-Key: my-order-1' \
+  -H 'Content-Type: application/json' -d '{"lines":[{"sku":"MUG-COFFEE","quantity":1}]}'
+
 # Follow the Location header of an answer (it points at the gateway), as the same user:
 curl localhost:8080/api/orders/<id> -H "Authorization: Bearer $(token alice)"
 ```
@@ -367,11 +372,12 @@ At the end the script checks the payments table: one payment per order, none cha
 ./mvnw spotless:apply  # fix formatting
 ```
 
-121 tests in total:
+127 tests in total:
 
 - **Message contracts** (`common`): every message survives a JSON round trip with its type name.
 - **Order state machine:** unit tests for the allowed and refused moves.
 - **Saga** (`order-service`): drives the real REST API, PostgreSQL and Kafka through all three outcomes and through duplicate replies. The test plays inventory and payment.
+- **Repeated orders:** the same `Idempotency-Key` gives one order, also when 16 attempts arrive at the same moment; the same key with different lines is refused.
 - **Reliable messaging:**
   - an outbox row is relayed with its message id and marked sent
   - a rolled-back transaction sends nothing

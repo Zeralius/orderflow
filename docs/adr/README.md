@@ -12,5 +12,6 @@ The decisions were made while building the project in November 2026 and written 
 | [0004](0004-retries-and-dead-letter-topics.md) | Blocking retries, then a dead-letter topic per topic | Accepted |
 | [0005](0005-keycloak-and-token-checks.md) | Keycloak for login; the gateway and every service check the token | Accepted |
 | [0006](0006-java-25-spring-boot-4.md) | Java 25 and Spring Boot 4.2 | Accepted |
+| [0007](0007-idempotency-key.md) | Placing an order can be repeated safely with an `Idempotency-Key` | Accepted |
 
 A new record gets the next number. A decision that changes is not edited away: the old record is marked "Superseded by 00xx" and the new one explains why.
