@@ -15,8 +15,10 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /** An order and its state machine. Every status change goes through {@link #moveTo}. */
 @Entity(name = "CustomerOrder") // "Order" is an SQL keyword
@@ -29,6 +31,9 @@ public class Order {
 
   /** From the login token, for notifications. May be null. */
   private String customerEmail;
+
+  /** Chosen by the client, the same for every attempt to place this order. May be null. */
+  private String idempotencyKey;
 
   @Enumerated(EnumType.STRING)
   private OrderStatus status;
@@ -52,6 +57,11 @@ public class Order {
   protected Order() {}
 
   public static Order place(String customerId, String customerEmail, List<OrderLine> lines) {
+    return place(customerId, customerEmail, lines, null);
+  }
+
+  public static Order place(
+      String customerId, String customerEmail, List<OrderLine> lines, String idempotencyKey) {
     Objects.requireNonNull(customerId, "customerId");
     if (lines == null || lines.isEmpty()) {
       throw new IllegalArgumentException("An order needs at least one line");
@@ -60,6 +70,7 @@ public class Order {
     order.id = UUID.randomUUID();
     order.customerId = customerId;
     order.customerEmail = customerEmail;
+    order.idempotencyKey = idempotencyKey;
     order.lines.addAll(lines);
     order.status = OrderStatus.PENDING;
     order.createdAt = Instant.now();
@@ -97,6 +108,15 @@ public class Order {
     }
     status = next;
     updatedAt = Instant.now();
+  }
+
+  /** Whether this is an order for exactly these lines, in any order. */
+  public boolean hasLines(List<OrderLine> others) {
+    return countLines(lines).equals(countLines(others));
+  }
+
+  private static Map<OrderLine, Long> countLines(List<OrderLine> lines) {
+    return lines.stream().collect(Collectors.groupingBy(line -> line, Collectors.counting()));
   }
 
   public UUID getId() {

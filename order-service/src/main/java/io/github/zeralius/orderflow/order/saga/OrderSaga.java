@@ -19,6 +19,7 @@ import io.github.zeralius.orderflow.common.messaging.PaymentReply.PaymentComplet
 import io.github.zeralius.orderflow.common.messaging.PaymentReply.PaymentFailed;
 import io.github.zeralius.orderflow.common.messaging.Topics;
 import io.github.zeralius.orderflow.messaging.Outbox;
+import io.github.zeralius.orderflow.order.domain.IdempotencyKeyReused;
 import io.github.zeralius.orderflow.order.domain.Order;
 import io.github.zeralius.orderflow.order.domain.OrderLine;
 import io.github.zeralius.orderflow.order.domain.OrderRepository;
@@ -68,7 +69,29 @@ public class OrderSaga {
 
   @Transactional
   public Order placeOrder(String customerId, String customerEmail, List<OrderLine> lines) {
-    Order order = orders.save(Order.place(customerId, customerEmail, lines));
+    return placeOrder(customerId, customerEmail, lines, null);
+  }
+
+  /**
+   * @param idempotencyKey the same for every attempt to place one order; a repeated attempt gets
+   *     the first order back and starts nothing. Null if the client doesn't send one.
+   */
+  @Transactional
+  public Order placeOrder(
+      String customerId, String customerEmail, List<OrderLine> lines, String idempotencyKey) {
+    if (idempotencyKey != null) {
+      orders.waitForTurn(customerId, idempotencyKey);
+      Order earlier =
+          orders.findByCustomerIdAndIdempotencyKey(customerId, idempotencyKey).orElse(null);
+      if (earlier != null) {
+        if (!earlier.hasLines(lines)) {
+          throw new IdempotencyKeyReused();
+        }
+        log.info("Order {} was asked for again with the same key", earlier.getId());
+        return earlier;
+      }
+    }
+    Order order = orders.save(Order.place(customerId, customerEmail, lines, idempotencyKey));
     placed.increment();
     List<StockLine> stockLines =
         lines.stream().map(line -> new StockLine(line.sku(), line.quantity())).toList();
