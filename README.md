@@ -6,6 +6,8 @@ An event-driven online-shop backend: Spring Boot microservices that talk over Ap
 
 ![OrderFlow in 30 seconds: Swagger UI, an order through the gateway, the confirmation email, the Grafana dashboard, one trace across five services, and the chaos demo](docs/demo.gif)
 
+**Live demo:** https://orderflow.dennis-boehmer.de. Click "Authorize", log in as `alice`, `bob` or `carol` (the password is the name) and place an order. The [dashboard](https://orderflow.dennis-boehmer.de/grafana/) shows it, and the [mail page](https://orderflow.dennis-boehmer.de/mail/) has the confirmation. It is a fake shop: no real payments, and no email leaves the server.
+
 ## For reviewers: the short version
 
 | | |
