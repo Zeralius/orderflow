@@ -61,6 +61,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/demo/.env}
       # On a server with hard disks the first start writes for minutes while the images still unpack
       PGCTLTIMEOUT: 600
+    stop_grace_period: 60s # enough to close the database cleanly before a restart
     healthcheck:
       start_period: 300s
     ports: !override
@@ -154,6 +155,10 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
     ports: !override
       - "127.0.0.1:3000:3000"
+    # Its own database holds nothing worth keeping (the dashboards come from the repository) and is
+    # rebuilt when the container is new: in memory that takes seconds, on a hard disk minutes
+    tmpfs:
+      - /var/lib/grafana:uid=472,gid=0,mode=0775,size=128m
     deploy:
       resources:
         limits:
