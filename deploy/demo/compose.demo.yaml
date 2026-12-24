@@ -61,7 +61,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/demo/.env}
     ports: !override
       - "127.0.0.1:5433:5432"
-    volumes:
+    # Both files one by one: Docker can't add a file inside a folder that is mounted read-only
+    volumes: !override
+      - pgdata:/var/lib/postgresql
+      - ./docker/postgres/init/01-create-databases.sql:/docker-entrypoint-initdb.d/01-create-databases.sql:ro
       - ./deploy/demo/postgres/02-keycloak.sql:/docker-entrypoint-initdb.d/02-keycloak.sql:ro
     deploy:
       resources:
