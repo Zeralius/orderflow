@@ -48,7 +48,7 @@ public class OrderFlowOpenApiAutoConfiguration {
                 .version("0.1.0")
                 .description(
                     "Part of OrderFlow, an event-driven order platform. Log in with Authorize"
-                        + " (demo users: alice/alice, admin/admin).")
+                        + " (demo users: alice, bob and carol, the password is the name).")
                 .license(new License().name("MIT")))
         .servers(
             List.of(
