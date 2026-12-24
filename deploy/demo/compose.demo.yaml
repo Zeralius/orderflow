@@ -153,6 +153,11 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in deploy/demo/.env}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
+      # Go doesn't know the container's limit. Without this, 25 visitors at once filled 1 GB
+      GOMEMLIMIT: 400MiB
+      # Bundled data sources the dashboard doesn't use, each one a process of its own
+      GF_PLUGINS_DISABLE_PLUGINS: >-
+        elasticsearch,grafana-postgresql-datasource,grafana-pyroscope-datasource,influxdb,loki,mssql,mysql,opentsdb,stackdriver,tempo,zipkin
     ports: !override
       - "127.0.0.1:3000:3000"
     # Its own database holds nothing worth keeping (the dashboards come from the repository) and is
@@ -162,11 +167,14 @@ services:
     deploy:
       resources:
         limits:
-          # Its bundled data sources and the data above count too: 512m ran out when someone opened a page
-          memory: 1g
+          memory: 768m
     restart: unless-stopped
 
   jaeger:
+    # Traces live in memory. The default keeps 100,000 of them, which doesn't fit the limit below
+    command: ["--set", "extensions.jaeger_storage.backends.some_storage.memory.max_traces=5000"]
+    environment:
+      GOMEMLIMIT: 400MiB
     ports: !override
       - "127.0.0.1:16686:16686"
     deploy:
