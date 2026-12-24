@@ -7,6 +7,7 @@ link and place orders. Everything it needs is in [`deploy/demo`](../deploy/demo)
 |---|---|
 | `compose.demo.yaml` | An override for `compose.yaml`: Caddy in front, passwords from `.env`, Keycloak in production mode behind `/auth`, memory limits on every container, every other port on `127.0.0.1` only, images from GHCR |
 | `Caddyfile` | HTTPS with a Let's Encrypt certificate, and which path goes where |
+| `compose.behind-proxy.yaml`, `Caddyfile.behind-proxy` | For a server where Traefik or nginx already has ports 80 and 443, see below |
 | `.env.example` | The settings and passwords; copy it to `.env` |
 | `setup.sh` | Pulls (or builds) the images, starts everything, sets up Keycloak, runs the three demo orders as a smoke test. Safe to run again to update |
 | `demo.sh` | Places the three demo orders (confirmed, out of stock, payment declined) against any address |
@@ -92,6 +93,19 @@ euros. A domain costs about €1 to €15 a year; a subdomain of a domain you al
 To update later: `git pull && deploy/demo/setup.sh`. To stop: `docker compose -f compose.yaml -f
 deploy/demo/compose.demo.yaml --env-file deploy/demo/.env --profile apps down` (add `-v` to delete
 the data too).
+
+## Behind another reverse proxy
+
+If Traefik or nginx already answers on ports 80 and 443, set these two lines in `.env`:
+
+```bash
+DEMO_COMPOSE_EXTRA=deploy/demo/compose.behind-proxy.yaml
+PROXY_IP=192.0.2.10   # the address the proxy's requests come from
+```
+
+Caddy then listens on port 80 with plain HTTP, and the other proxy holds the certificate and sends
+the hostname's traffic there. It has to set `X-Forwarded-For` and `X-Forwarded-Proto` itself and drop
+the ones visitors send, which Traefik does by default. `PROXY_IP` is the only address trusted for them.
 
 ## Try it on your own machine first
 

@@ -28,8 +28,8 @@ for name in DEMO_HOST POSTGRES_PASSWORD KEYCLOAK_ADMIN_PASSWORD DEMO_ADMIN_PASSW
 done
 
 compose() {
-  docker compose -f compose.yaml -f deploy/demo/compose.demo.yaml --env-file "$ENV_FILE" \
-    --profile apps "$@"
+  docker compose -f compose.yaml -f deploy/demo/compose.demo.yaml \
+    ${DEMO_COMPOSE_EXTRA:+-f "$DEMO_COMPOSE_EXTRA"} --env-file "$ENV_FILE" --profile apps "$@"
 }
 
 echo "== 1. Images"

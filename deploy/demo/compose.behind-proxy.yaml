@@ -1,0 +1,13 @@
+# On top of compose.demo.yaml, for a server where another reverse proxy already has ports 80 and 443.
+# Switch it on in deploy/demo/.env: DEMO_COMPOSE_EXTRA=deploy/demo/compose.behind-proxy.yaml
+
+services:
+  caddy:
+    ports: !override
+      - "${PROXY_LISTEN:-80}:80"
+    environment:
+      PROXY_IP: ${PROXY_IP:?set PROXY_IP in deploy/demo/.env}
+    volumes: !override
+      - ./deploy/demo/Caddyfile.behind-proxy:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
