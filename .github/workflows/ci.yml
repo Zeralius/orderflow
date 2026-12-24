@@ -17,11 +17,11 @@ jobs:
           java-version: "25"
           cache: maven
 
+      - uses: ./.github/actions/get-maven
+
       # Format check, compile, unit + Testcontainers integration tests, coverage
       - name: Build and test
-        run: |
-          chmod +x mvnw
-          ./mvnw -B verify
+        run: ./mvnw -B verify
 
       - name: Upload coverage reports
         if: always()
@@ -44,6 +44,8 @@ jobs:
           java-version: "25"
           cache: maven
 
+      - uses: ./.github/actions/get-maven
+
       - uses: azure/setup-helm@v4
 
       - name: Chart files match the Docker Compose files
@@ -63,7 +65,7 @@ jobs:
 
       - name: Install on kind and run helm test
         run: |
-          chmod +x mvnw deploy/kind.sh
+          chmod +x deploy/kind.sh
           TAG=ci deploy/kind.sh
 
       - name: Cluster state on failure
