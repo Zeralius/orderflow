@@ -162,7 +162,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          # Its bundled data sources and the data above count too: 512m ran out when someone opened a page
+          memory: 1g
     restart: unless-stopped
 
   jaeger:

@@ -42,7 +42,7 @@ payment switch. `alice`, `bob` and `carol` keep their public passwords on purpos
 
 ## Cost
 
-The stack needs about 4 vCPU and 8 GB of RAM. The memory limits add up to about 6.5 GB, and the real
+The stack needs about 4 vCPU and 8 GB of RAM. The memory limits add up to about 7.3 GB, and the real
 use is lower.
 
 | Option | Size | Price (December 2026) | Notes |
