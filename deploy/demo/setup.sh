@@ -50,8 +50,18 @@ echo "== 3. Keycloak"
 kcadm() {
   compose exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config
 }
-kcadm config credentials --server http://localhost:8080/auth --realm master \
-  --user admin --password "$KEYCLOAK_ADMIN_PASSWORD"
+# Keycloak reports ready while it still creates its realms, and answers 503 until that is done
+for attempt in {1..60}; do
+  if kcadm config credentials --server http://localhost:8080/auth --realm master \
+    --user admin --password "$KEYCLOAK_ADMIN_PASSWORD" 2>/tmp/kcadm.err; then
+    break
+  fi
+  if ((attempt == 60)); then
+    cat /tmp/kcadm.err >&2
+    exit 1
+  fi
+  sleep 5
+done
 kcadm set-password -r orderflow --username admin --new-password "$DEMO_ADMIN_PASSWORD"
 client=$(kcadm get clients -r orderflow -q clientId=orderflow-demo --fields id --format csv --noquotes)
 kcadm update "clients/$client" -r orderflow \

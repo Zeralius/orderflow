@@ -4,6 +4,17 @@
 # the gateway counts its rate limit by that address.
 {
 	auto_https off
+	# Errors are logged without the visitor's address
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>client_ip delete
+				request>headers delete
+			}
+		}
+	}
 	servers {
 		trusted_proxies static {$PROXY_IP}
 	}
@@ -21,6 +32,11 @@ http://{$DEMO_HOST} {
 
 	# The front page is the API documentation
 	redir / /swagger-ui.html
+
+	# Health and metrics are for Prometheus inside, not for visitors
+	handle /actuator* {
+		respond 404
+	}
 
 	# Keycloak: logins and tokens. Its admin console and admin API stay private (SSH tunnel).
 	handle /auth/admin* {
