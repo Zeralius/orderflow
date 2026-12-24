@@ -59,6 +59,10 @@ services:
   postgres:
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/demo/.env}
+      # On a server with hard disks the first start writes for minutes while the images still unpack
+      PGCTLTIMEOUT: 600
+    healthcheck:
+      start_period: 300s
     ports: !override
       - "127.0.0.1:5433:5432"
     # Both files one by one: Docker can't add a file inside a folder that is mounted read-only
